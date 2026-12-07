@@ -6,8 +6,8 @@ Create a single Excel workbook for grading CSV submissions exported by widgets.p
 The workbook contains:
     1) grades
     2) manual_grading
-    3) code_tests          (only when code questions are present)
-    4) summary
+    3) summary
+    4) code_tests          (only when code questions are present)
 
 Main features
 -------------
@@ -48,6 +48,7 @@ DEPENDENCIES
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import math
 import runpy
@@ -61,7 +62,10 @@ import numpy as np
 import pandas as pd
 from openpyxl import Workbook
 from openpyxl.chart import BarChart, Reference
-from openpyxl.styles import Font, PatternFill, Protection
+from openpyxl.styles import Alignment, Font, PatternFill, Protection
+from openpyxl.formatting.rule import FormulaRule
+from openpyxl.workbook.properties import CalcProperties
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
@@ -785,7 +789,7 @@ def grade_one_submission(
                 f"{question_id}: unknown grading mode {mode!r}"
             )
 
-        score = round(float(score), 6)
+        score = float(score)
         automatic_score += score
         report[question_id] = score
 
@@ -794,10 +798,10 @@ def grade_one_submission(
 
     total_max = automatic_max + manual_max
 
-    report["automatic_score"] = round(automatic_score, 6)
-    report["automatic_max"] = round(automatic_max, 6)
-    report["manual_pending_points"] = round(manual_max, 6)
-    report["max_score"] = round(total_max, 6)
+    report["automatic_score"] = automatic_score
+    report["automatic_max"] = automatic_max
+    report["manual_pending_points"] = manual_max
+    report["max_score"] = total_max
     report["final_score"] = ""
     report["percentage"] = ""
     report["warnings"] = " | ".join(warnings)
@@ -824,6 +828,8 @@ def grade_directory(
     key_df = load_csv(answer_key_path)
     answer_key = build_answer_key(key_df)
     question_order = list(answer_key.keys())
+    if not question_order or any(not qid.strip() for qid in question_order):
+        raise ValueError("The answer key must contain nonempty question IDs")
     grading_config = load_grading_config(
         Path(config_path) if config_path is not None else answer_key_path.parent / "grading_config.py"
     )
@@ -835,12 +841,25 @@ def grade_directory(
         for qid, info in answer_key.items()
     }
 
+    if sum(settings["points"] for settings in settings_by_question.values()) <= 0:
+        raise ValueError("The activity must have positive maximum points")
+
     expected_assignment_id = one_metadata_value(key_df, "assignment_id")
     expected_assignment_version = one_metadata_value(
         key_df,
         "assignment_version",
     )
     key_meta = metadata_columns(key_df)
+    report_fields = {"submission_file", "status", "grading_status",
+        "error", "warnings", "automatic_score", "automatic_max", "manual_pending_points",
+        "manual_pending_count", "manual_score", "max_score", "final_score", "percentage", "grade_10",
+        "max_points", "comment", "manual_status", "test_index", "test_name", "test_code",
+        "passed", "diagnostic", "question_points", "question_score", "test_scoring", "passed_tests", "total_tests"}
+    reserved = set(question_order) | report_fields
+    if set(key_meta) & reserved:
+        raise ValueError(f"Reserved metadata fields: {sorted(set(key_meta) & reserved)}")
+    if set(question_order) & report_fields:
+        raise ValueError("Question IDs collide with report fields")
 
     files = sorted(
         path
@@ -853,6 +872,36 @@ def grade_directory(
             f"No files matching {pattern!r} were found in {submissions_dir}"
         )
 
+    # Check identities before running any student code. Do not select one
+    # duplicate arbitrarily: exclude every conflicting submission.
+    candidates = {}
+    preflight_errors = {}
+    metadata_by_file = {}
+    for path in files:
+        try:
+            df = load_csv(path)
+            if df.empty:
+                raise ValueError("Empty submission")
+            if set(metadata_columns(df)) & reserved:
+                raise ValueError("Submission contains reserved metadata fields")
+            meta = {c: one_metadata_value(df, c) for c in metadata_columns(df)}
+            metadata_by_file[path] = meta
+            for field, expected in (("assignment_id", expected_assignment_id),
+                                    ("assignment_version", expected_assignment_version)):
+                if expected and meta.get(field, "") != expected:
+                    raise ValueError(f"{field} does not match the answer key")
+            sid = meta.get("student_id", "").strip()
+            if not sid:
+                raise ValueError("Missing student_id (NIA)")
+            candidates[path] = sid.casefold()
+        except Exception as exc:
+            preflight_errors[path] = str(exc)
+    counts = Counter(candidates.values())
+    for path, sid in candidates.items():
+        if counts[sid] > 1:
+            names = ", ".join(p.name for p, other in candidates.items() if other == sid)
+            preflight_errors[path] = f"Duplicate student_id: {names}. Keep only the intended submission and rerun."
+
     grade_rows = []
     manual_rows = []
     code_test_rows = []
@@ -861,6 +910,8 @@ def grade_directory(
         print(f"[{index}/{len(files)}] {path.name} ... ", end="")
 
         try:
+            if path in preflight_errors:
+                raise ValueError(preflight_errors[path])
             report, pending, code_pending = grade_one_submission(
                 path,
                 answer_key=answer_key,
@@ -883,13 +934,20 @@ def grade_directory(
             print("ERROR")
             grade_rows.append(
                 {
+                    **metadata_by_file.get(path, {}),
                     "submission_file": path.name,
                     "status": "ERROR",
                     "error": f"{type(exc).__name__}: {exc}",
                 }
             )
 
+    # Stable schema, including the case where every submission is invalid.
     grades_df = pd.DataFrame(grade_rows)
+    meta = list(dict.fromkeys(key_meta + [c for m in metadata_by_file.values() for c in m]))
+    headers = list(dict.fromkeys(["submission_file", "status", *meta, *question_order,
+        "automatic_score", "automatic_max", "manual_pending_points", "max_score",
+        "final_score", "percentage", "warnings", "error"]))
+    grades_df = grades_df.reindex(columns=headers)
     manual_df = pd.DataFrame(manual_rows)
     code_tests_df = pd.DataFrame(code_test_rows)
 
@@ -908,581 +966,261 @@ PASS_FILL = PatternFill(fill_type="solid", fgColor="E2F0D9")
 FAIL_FILL = PatternFill(fill_type="solid", fgColor="FCE4D6")
 
 
-def write_dataframe_sheet(ws, df: pd.DataFrame) -> None:
-    headers = list(df.columns)
-    ws.append(headers)
+def put_literal(cell, value):
+    """Write untrusted CSV text as text, never as an Excel formula."""
+    if pd.isna(value) or (isinstance(value, str) and value == ""):
+        value = None
+    if isinstance(value, str):
+        value = ILLEGAL_CHARACTERS_RE.sub("\ufffd", value)
+        cell.value = value
+        cell.data_type = "s"
+    else:
+        cell.value = value
 
-    for cell in ws[1]:
+
+def write_dataframe_sheet(ws, df: pd.DataFrame) -> None:
+    for col, header in enumerate(df.columns, 1):
+        cell = ws.cell(1, col)
+        put_literal(cell, header)
         cell.font = Font(bold=True)
         cell.fill = HEADER_FILL
-
-    for _, row in df.iterrows():
-        values = []
-        for column in headers:
-            value = row[column]
-            if pd.isna(value):
-                value = ""
-            values.append(value)
-        ws.append(values)
+    for ri, row in enumerate(df.itertuples(index=False, name=None), 2):
+        for ci, value in enumerate(row, 1):
+            put_literal(ws.cell(ri, ci), value)
 
 
 def autosize_columns(ws, max_width: int = 40) -> None:
-    widths = {}
-    for row in ws.iter_rows():
-        for cell in row:
-            value = "" if cell.value is None else str(cell.value)
-            widths[cell.column] = max(widths.get(cell.column, 0), len(value))
-
-    for col_idx, width in widths.items():
-        ws.column_dimensions[get_column_letter(col_idx)].width = min(width + 2, max_width)
+    for col in ws.iter_cols():
+        width = max((len(str(c.value)) for c in col
+                     if c.value is not None and c.data_type != "f"), default=0)
+        ws.column_dimensions[col[0].column_letter].width = min(max(width + 2, 12), max_width)
 
 
 def protect_sheet(ws, *, password: str = "") -> None:
-    """
-    Activate sheet protection.
-
-    Empty password means the sheet is protected from accidental edits,
-    but without a secret password.
-    """
+    # True means the operation is prohibited, not permitted.
     ws.protection.sheet = True
-    ws.protection.password = password
-    ws.protection.formatCells = False
+    if password:
+        ws.protection.password = password
+    ws.protection.selectLockedCells = False
+    ws.protection.selectUnlockedCells = False
     ws.protection.formatColumns = False
     ws.protection.formatRows = False
-    ws.protection.insertColumns = False
-    ws.protection.insertRows = False
-    ws.protection.insertHyperlinks = False
-    ws.protection.deleteColumns = False
-    ws.protection.deleteRows = False
-    ws.protection.sort = False
-    ws.protection.autoFilter = True
-    ws.protection.pivotTables = False
-    ws.protection.selectLockedCells = True
-    ws.protection.selectUnlockedCells = True
+    ws.protection.formatCells = True
+    ws.protection.autoFilter = False
+    # Fixed row references: prohibit sorting and structural edits.
+    for name in ("sort", "insertRows", "insertColumns", "deleteRows", "deleteColumns",
+                 "insertHyperlinks", "objects", "scenarios", "pivotTables"):
+        setattr(ws.protection, name, True)
 
 
 def add_manual_score_validation(ws_manual) -> None:
-    """
-    Add row-by-row validation:
-        0 <= manual_score <= max_points
-    """
-    headers = [cell.value for cell in ws_manual[1]]
-    if "manual_score" not in headers or "max_points" not in headers:
+    headers = [c.value for c in ws_manual[1]]
+    score = get_column_letter(headers.index("manual_score") + 1)
+    maximum = get_column_letter(headers.index("max_points") + 1)
+    if ws_manual.max_row < 2:
         return
-
-    manual_score_col = headers.index("manual_score") + 1
-    max_points_col = headers.index("max_points") + 1
-
-    for row_idx in range(2, ws_manual.max_row + 1):
-        score_cell = ws_manual.cell(row=row_idx, column=manual_score_col)
-        max_points_ref = f"${get_column_letter(max_points_col)}${row_idx}"
-
-        dv = DataValidation(
-            type="decimal",
-            operator="between",
-            formula1="0",
-            formula2=max_points_ref,
-            allow_blank=True,
-        )
-        dv.errorTitle = "Invalid score"
-        dv.error = f"Enter a value between 0 and {max_points_ref}."
-        dv.promptTitle = "Manual score"
-        dv.prompt = "Type a score between 0 and max_points."
-        ws_manual.add_data_validation(dv)
-        dv.add(score_cell)
+    dv = DataValidation(type="decimal", operator="between", formula1="0",
+                        formula2=f"${maximum}2", allow_blank=True,
+                        showErrorMessage=True, errorStyle="stop", showInputMessage=True)
+    dv.errorTitle = "Invalid score"
+    dv.error = "Enter a numeric score from 0 to max_points in this row."
+    dv.promptTitle = "Manual score"
+    dv.prompt = "Leave blank until corrected. Enter 0 for zero credit."
+    ws_manual.add_data_validation(dv)
+    dv.add(f"{score}2:{score}{ws_manual.max_row}")
 
 
-def build_summary_sheet(
-    wb: Workbook,
-    grades_headers: list[str],
-    n_rows_grades: int,
-    manual_rows_count: int,
-) -> None:
-    """
-    Create a third sheet with class statistics and a grade-distribution chart.
+def finish_table(ws):
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    autosize_columns(ws)
+    protect_sheet(ws)
 
-    The statistics and distribution use Excel formulas, so they update
-    automatically when manual scores are entered in the workbook.
 
-    The distribution is shown on a normalized 0-10 scale, calculated from the
-    percentage column, so it remains meaningful even if an activity does not
-    have a maximum raw score of 10.
-    """
+def status_colors(ws, col, start=2):
+    if ws.max_row < start:
+        return
+    letter = get_column_letter(col)
+    region = f"{letter}{start}:{letter}{ws.max_row}"
+    for status, fill in (("COMPLETE", PASS_FILL), ("PENDING", EDITABLE_FILL),
+                         ("INVALID", FAIL_FILL), ("ERROR", FAIL_FILL)):
+        ws.conditional_formatting.add(region, FormulaRule(
+            formula=[f'${letter}{start}="{status}"'], fill=fill))
+
+
+def build_summary_sheet(wb, grades_headers, n_rows_grades, manual_rows_count):
+    """Statistics only on completed grades; legacy Excel-compatible functions."""
     ws = wb.create_sheet("summary")
-
-    # -------------------------------------------------------------------------
-    # Section labels
-    # -------------------------------------------------------------------------
-
-    ws["A1"] = "General"
-    ws["A15"] = "Pass statistics"
-    ws["A20"] = "Grade distribution (0-10)"
-
-    for cell in ["A1", "A15", "A20"]:
-        ws[cell].font = Font(bold=True)
-        ws[cell].fill = HEADER_FILL
-
-    # -------------------------------------------------------------------------
-    # General statistics
-    # -------------------------------------------------------------------------
-
-    ws["A2"] = "Students"
-    ws["A3"] = "Graded"
-    ws["A4"] = "Errors"
-    ws["A5"] = "Manual responses"
-    ws["A6"] = "Average automatic score"
-    ws["A7"] = "Average final score"
-    ws["A8"] = "Std. deviation final score"
-    ws["A9"] = "Average percentage"
-    ws["A10"] = "Std. deviation percentage"
-    ws["A11"] = "Max final score"
-    ws["A12"] = "Min final score"
-    ws["A13"] = "Median final score"
-
-    # -------------------------------------------------------------------------
-    # Pass statistics
-    # -------------------------------------------------------------------------
-
-    ws["A16"] = "Passed (>= 50%)"
-    ws["A17"] = "Failed (< 50%)"
-    ws["A18"] = "Pass rate (%)"
-
-    # -------------------------------------------------------------------------
-    # Distribution table
-    # -------------------------------------------------------------------------
-
-    ws["A21"] = "Grade interval"
-    ws["B21"] = "Students"
-
-    for cell in ws["21:21"]:
-        if cell.column <= 2:
+    h = {name: get_column_letter(i) for i, name in enumerate(grades_headers, 1)}
+    last = max(2, n_rows_grades)
+    def rng(name):
+        return f"'grades'!${h[name]}$2:${h[name]}${last}"
+    status, final, pct, grade = (rng(n) for n in ("grading_status", "final_score", "percentage", "grade_10"))
+    auto = rng("automatic_score")
+    labels = {
+        1: "Class summary", 2: "Submissions", 3: "Finalized grades", 4: "Pending submissions",
+        5: "Invalid manual scores (submissions)", 6: "Submission errors", 7: "Manual responses",
+        8: "Manual responses pending / invalid", 9: "Average automatic score (all valid submissions)",
+        11: "Final grades only", 12: "Average final score (points)", 13: "Population SD (points)",
+        14: "Average grade (0-10)", 15: "Population SD (0-10)", 16: "Average percentage",
+        17: "Population SD (percentage points)", 18: "Median grade (0-10)",
+        19: "Minimum grade (0-10)", 20: "Maximum grade (0-10)", 22: "Pass statistics",
+        23: "Passed (>= 5)", 24: "Failed (< 5)", 25: "Pass rate (%)", 27: "Grade interval",
+    }
+    for row, label in labels.items():
+        ws.cell(row, 1, label)
+    ws["B27"] = "Students"
+    for r in (1, 11, 22, 27):
+        for cell in ws[r][:2]:
             cell.font = Font(bold=True)
             cell.fill = HEADER_FILL
-
-    grade_bins = [
-        ("0-1", 0, 10),
-        ("1-2", 10, 20),
-        ("2-3", 20, 30),
-        ("3-4", 30, 40),
-        ("4-5", 40, 50),
-        ("5-6", 50, 60),
-        ("6-7", 60, 70),
-        ("7-8", 70, 80),
-        ("8-9", 80, 90),
-        ("9-10", 90, 100),
-    ]
-
-    for row_idx, (label, _, _) in enumerate(grade_bins, start=22):
-        ws.cell(row=row_idx, column=1, value=label)
-
-    if n_rows_grades < 2:
-        ws["B5"] = manual_rows_count
-        autosize_columns(ws)
-        return
-
-    header_to_col = {
-        header: index + 1
-        for index, header in enumerate(grades_headers)
+    formulas = {
+        2: f'=COUNTA({rng("submission_file")})',
+        3: f'=COUNTIF({status},"COMPLETE")',
+        4: f'=COUNTIF({status},"PENDING")',
+        5: f'=COUNTIF({status},"INVALID")',
+        6: f'=COUNTIF({status},"ERROR")',
+        8: f'=SUM({rng("manual_pending_count")})',
+        9: f'=IFERROR(AVERAGE({auto}),"")',
+        23: f'=COUNTIFS({status},"COMPLETE",{grade},">=5")',
+        24: f'=COUNTIFS({status},"COMPLETE",{grade},"<5")',
+        25: '=IF(B3>0,100*B23/B3,"")',
     }
-
-    required_summary_columns = {
-        "status",
-        "automatic_score",
-        "final_score",
-        "percentage",
-    }
-    missing = required_summary_columns - set(header_to_col)
-    if missing:
-        raise ValueError(
-            "Cannot build summary sheet. Missing columns in grades: "
-            + ", ".join(sorted(missing))
-        )
-
-    first_data_row = 2
-    last_data_row = n_rows_grades
-    grades_name = "grades"
-
-    def col_ref(name: str) -> str:
-        return get_column_letter(header_to_col[name])
-
-    status_rng = (
-        f"'{grades_name}'!${col_ref('status')}${first_data_row}:"
-        f"${col_ref('status')}${last_data_row}"
-    )
-    automatic_rng = (
-        f"'{grades_name}'!${col_ref('automatic_score')}${first_data_row}:"
-        f"${col_ref('automatic_score')}${last_data_row}"
-    )
-    final_rng = (
-        f"'{grades_name}'!${col_ref('final_score')}${first_data_row}:"
-        f"${col_ref('final_score')}${last_data_row}"
-    )
-    percentage_rng = (
-        f"'{grades_name}'!${col_ref('percentage')}${first_data_row}:"
-        f"${col_ref('percentage')}${last_data_row}"
-    )
-
-    # -------------------------------------------------------------------------
-    # General statistics formulas
-    # -------------------------------------------------------------------------
-
-    ws["B2"] = f'=COUNTA({status_rng})'
-    ws["B3"] = f'=COUNTIF({status_rng},"GRADED")'
-    ws["B4"] = f'=COUNTIF({status_rng},"ERROR")'
-    ws["B5"] = manual_rows_count
-    ws["B6"] = (
-        f'=IFERROR(AVERAGEIF({status_rng},"GRADED",{automatic_rng}),"")'
-    )
-    ws["B7"] = (
-        f'=IFERROR(AVERAGEIF({status_rng},"GRADED",{final_rng}),"")'
-    )
-
-    # STDEV.P is used because the workbook normally contains the complete
-    # population of submitted grades for the class, rather than a sample.
-    ws["B8"] = (
-        f'=IFERROR(STDEV.P(FILTER({final_rng},{status_rng}="GRADED")),"")'
-    )
-
-    ws["B9"] = (
-        f'=IFERROR(AVERAGEIF({status_rng},"GRADED",{percentage_rng}),"")'
-    )
-    ws["B10"] = (
-        f'=IFERROR(STDEV.P(FILTER({percentage_rng},{status_rng}="GRADED")),"")'
-    )
-    ws["B11"] = (
-        f'=IFERROR(MAXIFS({final_rng},{status_rng},"GRADED"),"")'
-    )
-    ws["B12"] = (
-        f'=IFERROR(MINIFS({final_rng},{status_rng},"GRADED"),"")'
-    )
-    ws["B13"] = (
-        f'=IFERROR(MEDIAN(FILTER({final_rng},{status_rng}="GRADED")),"")'
-    )
-
-    # -------------------------------------------------------------------------
-    # Pass statistics formulas
-    # -------------------------------------------------------------------------
-
-    ws["B16"] = (
-        f'=COUNTIFS({status_rng},"GRADED",{percentage_rng},">=50")'
-    )
-    ws["B17"] = (
-        f'=COUNTIFS({status_rng},"GRADED",{percentage_rng},"<50")'
-    )
-    ws["B18"] = '=IF(B3>0,100*B16/B3,"")'
-
-    # -------------------------------------------------------------------------
-    # Grade distribution formulas
-    # -------------------------------------------------------------------------
-    # The percentage is divided into 10-point intervals, corresponding to
-    # normalized grades 0-1, 1-2, ..., 9-10.
-
-    for row_idx, (_, lower, upper) in enumerate(grade_bins, start=22):
-        if upper < 100:
-            formula = (
-                f'=COUNTIFS('
-                f'{status_rng},"GRADED",'
-                f'{percentage_rng},">={lower}",'
-                f'{percentage_rng},"<{upper}")'
-            )
-        else:
-            formula = (
-                f'=COUNTIFS('
-                f'{status_rng},"GRADED",'
-                f'{percentage_rng},">={lower}",'
-                f'{percentage_rng},"<=100")'
-            )
-
-        ws.cell(row=row_idx, column=2, value=formula)
-
-    # -------------------------------------------------------------------------
-    # Number formatting
-    # -------------------------------------------------------------------------
-
-    for cell in ["B9", "B10", "B18"]:
-        ws[cell].number_format = "0.000"
-
-    for cell in [
-        "B6", "B7", "B8", "B11", "B12", "B13"
-    ]:
-        ws[cell].number_format = "0.000"
-
-    # -------------------------------------------------------------------------
-    # Chart
-    # -------------------------------------------------------------------------
-
+    ws["B7"] = manual_rows_count
+    for row, fn, source in ((12,"AVERAGE",final),(13,"STDEVP",final),
+                            (14,"AVERAGE",grade),(15,"STDEVP",grade),
+                            (16,"AVERAGE",pct),(17,"STDEVP",pct),
+                            (18,"MEDIAN",grade),(19,"MIN",grade),(20,"MAX",grade)):
+        # Incomplete and erroneous grades are empty strings, ignored by these functions.
+        formulas[row] = f'=IF(B3>0,{fn}({source}),"")'
+    for row, formula in formulas.items():
+        ws.cell(row, 2, formula)
+    for row in (9,12,13,14,15,16,17,18,19,20,25):
+        ws.cell(row, 2).number_format = "0.00"
+    for i in range(10):
+        r = 28 + i
+        ws.cell(r, 1, f"[{i}, {i+1}{']' if i == 9 else ')'}")
+        upper = "<=10" if i == 9 else f"<{i+1}"
+        ws.cell(r, 2, f'=COUNTIFS({status},"COMPLETE",{grade},">={i}",{grade},"{upper}")')
     chart = BarChart()
     chart.type = "col"
     chart.style = 10
-    chart.title = "Grade distribution"
+    chart.title = "Distribution of finalized grades"
     chart.y_axis.title = "Number of students"
     chart.x_axis.title = "Grade (0-10)"
-    chart.height = 8.5
-    chart.width = 15.5
+    chart.y_axis.scaling.min = 0
+    chart.gapWidth = 12
+    chart.height, chart.width = 9, 17
     chart.legend = None
-
-    data = Reference(
-        ws,
-        min_col=2,
-        min_row=21,
-        max_row=31,
-    )
-    categories = Reference(
-        ws,
-        min_col=1,
-        min_row=22,
-        max_row=31,
-    )
-
-    chart.add_data(data, titles_from_data=True)
-    chart.set_categories(categories)
+    chart.add_data(Reference(ws, min_col=2, min_row=27, max_row=37), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=1, min_row=28, max_row=37))
     ws.add_chart(chart, "D2")
-
+    ws.column_dimensions["A"].width = 53
+    ws.column_dimensions["B"].width = 16
     ws.freeze_panes = "A2"
-    autosize_columns(ws)
+    protect_sheet(ws)
 
 
-def build_workbook(
-    grades_df: pd.DataFrame,
-    manual_df: pd.DataFrame,
-    code_tests_df: pd.DataFrame,
-    question_order: list[str],
-    output_path: Path,
-) -> Path:
-    """
-    Create an Excel workbook with grades, manual_grading, summary and,
-    when code questions are present, a code_tests audit sheet.
-
-    Manual score cells in "grades" are formulas linked to "manual_grading".
-    """
+def build_workbook(grades_df, manual_df, code_tests_df, question_order, output_path):
     wb = Workbook()
+    wb.calculation = CalcProperties(calcMode="auto", fullCalcOnLoad=True, forceFullCalc=True)
     ws_grades = wb.active
     ws_grades.title = "grades"
     ws_manual = wb.create_sheet("manual_grading")
-
-    # -------------------------------------------------------------------------
-    # manual_grading sheet
-    # -------------------------------------------------------------------------
     if manual_df.empty:
-        manual_headers = [
-            "submission_file",
-            "question_id",
-            "question_type",
-            "answer",
-            "answered",
-            "max_points",
-            "manual_score",
-            "comment",
-        ]
-        ws_manual.append(manual_headers)
-        for cell in ws_manual[1]:
-            cell.font = Font(bold=True)
-            cell.fill = HEADER_FILL
-    else:
-        write_dataframe_sheet(ws_manual, manual_df)
-
-    ws_manual.freeze_panes = "A2"
-
-    manual_headers = [cell.value for cell in ws_manual[1]]
-    manual_score_col = manual_headers.index("manual_score") + 1
-    comment_col = manual_headers.index("comment") + 1
-
-    # Default: all cells locked
-    for row in ws_manual.iter_rows():
-        for cell in row:
-            cell.protection = Protection(locked=True)
-
-    # Highlight + unlock manual_score and comment cells
-    for row_idx in range(2, ws_manual.max_row + 1):
-        score_cell = ws_manual.cell(row=row_idx, column=manual_score_col)
-        score_cell.fill = EDITABLE_FILL
-        score_cell.protection = Protection(locked=False)
-
-        comment_cell = ws_manual.cell(row=row_idx, column=comment_col)
-        comment_cell.fill = EDITABLE_FILL
-        comment_cell.protection = Protection(locked=False)
-
+        manual_df = pd.DataFrame(columns=["submission_file", "question_id", "question_type",
+            "answer", "answered", "max_points", "manual_score", "comment"])
+    manual_df = manual_df.copy()
+    manual_df["manual_status"] = ""
+    write_dataframe_sheet(ws_manual, manual_df)
+    mh = {c.value: c.column for c in ws_manual[1]}
+    manual_refs = {}
+    for r in range(2, ws_manual.max_row + 1):
+        score = ws_manual.cell(r, mh["manual_score"])
+        maximum = ws_manual.cell(r, mh["max_points"])
+        state = ws_manual.cell(r, mh["manual_status"])
+        sc, mx = score.coordinate, maximum.coordinate
+        state.value = (f'=IFERROR(IF(ISBLANK({sc}),"PENDING",'
+                       f'IF(AND(ISNUMBER({sc}),{sc}>=0,{sc}<={mx}),"COMPLETE","INVALID")),"INVALID")')
+        for name in ("manual_score", "comment"):
+            cell = ws_manual.cell(r, mh[name])
+            cell.fill = EDITABLE_FILL
+            cell.protection = Protection(locked=False)
+        score.number_format = "0.00####"
+        key = tuple(str(ws_manual.cell(r, mh[n]).value) for n in ("submission_file", "question_id"))
+        if key in manual_refs:
+            raise ValueError(f"Duplicate manual grading record: {key}")
+        manual_refs[key] = tuple(f"'manual_grading'!{c.coordinate}" for c in (score, maximum, state))
     add_manual_score_validation(ws_manual)
+    status_colors(ws_manual, mh["manual_status"])
+    finish_table(ws_manual)
+    for name in ("answer", "comment"):
+        col = mh[name]
+        ws_manual.column_dimensions[get_column_letter(col)].width = 64 if name == "answer" else 40
+        for r in range(2, ws_manual.max_row + 1):
+            ws_manual.cell(r, col).alignment = Alignment(wrap_text=True, vertical="top")
+            ws_manual.row_dimensions[r].height = 48
 
-    # Map (submission_file, question_id) -> manual_score cell reference
-    manual_ref: dict[tuple[str, str], str] = {}
-    submission_file_col_manual = manual_headers.index("submission_file") + 1
-    question_id_col_manual = manual_headers.index("question_id") + 1
-
-    for row_idx in range(2, ws_manual.max_row + 1):
-        submission_file = str(
-            ws_manual.cell(row=row_idx, column=submission_file_col_manual).value or ""
-        )
-        question_id = str(
-            ws_manual.cell(row=row_idx, column=question_id_col_manual).value or ""
-        )
-        coord = ws_manual.cell(row=row_idx, column=manual_score_col).coordinate
-        manual_ref[(submission_file, question_id)] = f"'manual_grading'!{coord}"
-
-    # -------------------------------------------------------------------------
-    # grades sheet
-    # -------------------------------------------------------------------------
+    grades_df = grades_df.copy()
+    for name in ("manual_pending_count", "manual_score", "grade_10", "grading_status"):
+        grades_df[name] = ""
+    write_dataframe_sheet(ws_grades, grades_df)
     headers = list(grades_df.columns)
-    ws_grades.append(headers)
-
-    for cell in ws_grades[1]:
-        cell.font = Font(bold=True)
-        cell.fill = HEADER_FILL
-
-    header_to_col = {
-        header: index + 1
-        for index, header in enumerate(headers)
-    }
-
-    manual_questions = set()
-    if not manual_df.empty and "question_id" in manual_df.columns:
-        manual_questions = set(manual_df["question_id"].astype(str).tolist())
-
-    # Default: all cells locked
-    for row in ws_grades.iter_rows():
-        for cell in row:
-            cell.protection = Protection(locked=True)
-
-    for _, row in grades_df.iterrows():
-        excel_row = ws_grades.max_row + 1
-
-        # first write the row values
-        for col_idx, header in enumerate(headers, start=1):
-            value = row.get(header, "")
-            if pd.isna(value):
-                value = ""
-            ws_grades.cell(row=excel_row, column=col_idx, value=value)
-
-        if str(row.get("status", "")) != "GRADED":
+    gh = {c.value: c.column for c in ws_grades[1]}
+    for r, record in enumerate(grades_df.to_dict("records"), 2):
+        def cell(name):
+            return ws_grades.cell(r, gh[name])
+        def ref(name):
+            return cell(name).coordinate
+        if record["status"] != "GRADED":
+            cell("grading_status").value = "ERROR"
             continue
-
-        submission_file = str(row.get("submission_file", ""))
-
-        # replace manual question cells by references to the manual sheet
+        pending_terms, invalid_terms, point_terms, manual_terms = [], [], [], []
         for qid in question_order:
-            if qid not in header_to_col or qid not in manual_questions:
-                continue
-
-            col_idx = header_to_col[qid]
-            cell = ws_grades.cell(row=excel_row, column=col_idx)
-            ref = manual_ref.get((submission_file, qid))
-
-            if ref:
-                cell.value = f"={ref}"
-                cell.fill = LINKED_MANUAL_FILL
-            else:
-                cell.value = ""
-
-        # final score formula = sum of all question columns
-        q_formula_terms = []
-        for qid in question_order:
-            if qid in header_to_col:
-                q_formula_terms.append(
-                    f"{get_column_letter(header_to_col[qid])}{excel_row}"
-                )
-
-        if "final_score" in header_to_col and q_formula_terms:
-            final_cell = ws_grades.cell(
-                row=excel_row,
-                column=header_to_col["final_score"],
-            )
-            final_cell.value = "=SUM(" + ",".join(q_formula_terms) + ")"
-            final_cell.fill = FORMULA_FILL
-
-        # percentage formula
-        if (
-            "percentage" in header_to_col
-            and "max_score" in header_to_col
-            and "final_score" in header_to_col
-        ):
-            percentage_cell = ws_grades.cell(
-                row=excel_row,
-                column=header_to_col["percentage"],
-            )
-
-            final_ref = f"{get_column_letter(header_to_col['final_score'])}{excel_row}"
-            max_ref = f"{get_column_letter(header_to_col['max_score'])}{excel_row}"
-
-            percentage_cell.value = f'=IF({max_ref}>0,100*{final_ref}/{max_ref},"")'
-            percentage_cell.fill = FORMULA_FILL
-
-    ws_grades.freeze_panes = "A2"
-
-    # Additional grey fill for any formula cell not already coloured
-    for row in ws_grades.iter_rows(min_row=2):
-        for cell in row:
-            if isinstance(cell.value, str) and cell.value.startswith("="):
-                if cell.fill == PatternFill():
-                    cell.fill = FORMULA_FILL
-
-    for row in ws_manual.iter_rows(min_row=2):
-        for cell in row:
-            if isinstance(cell.value, str) and cell.value.startswith("="):
-                cell.fill = FORMULA_FILL
-
-    # Number formatting
-    if "percentage" in header_to_col:
-        percentage_col = header_to_col["percentage"]
-        for row_idx in range(2, ws_grades.max_row + 1):
-            ws_grades.cell(row=row_idx, column=percentage_col).number_format = "0.000"
-
-    # Protect both sheets
-    protect_sheet(ws_grades)
-    protect_sheet(ws_manual)
-
-    autosize_columns(ws_grades)
-    autosize_columns(ws_manual)
-
-    # -------------------------------------------------------------------------
-    # code_tests sheet (only when code questions exist)
-    # -------------------------------------------------------------------------
+            m = manual_refs.get((record["submission_file"], qid))
+            if m:
+                score, maximum, state = m
+                cell(qid).value = f'=IF({state}="COMPLETE",{score},"")'
+                cell(qid).fill = LINKED_MANUAL_FILL
+                pending_terms.append(f'IF({state}="COMPLETE",0,1)')
+                invalid_terms.append(f'IF({state}="INVALID",1,0)')
+                point_terms.append(f'IF({state}="COMPLETE",0,{maximum})')
+                manual_terms.append(ref(qid))
+            cell(qid).number_format = "0.00####"
+        def sum_formula(terms):
+            return '=SUM(' + ','.join(terms) + ')' if terms else '=0'
+        cell("manual_pending_count").value = sum_formula(pending_terms)
+        cell("manual_pending_points").value = sum_formula(point_terms)
+        cell("manual_score").value = sum_formula(manual_terms)
+        invalid = sum_formula(invalid_terms)[1:]
+        cell("grading_status").value = f'=IF({invalid}>0,"INVALID",IF({ref("manual_pending_count")}>0,"PENDING","COMPLETE"))'
+        total = sum_formula([ref(qid) for qid in question_order])[1:]
+        cell("final_score").value = f'=IF({ref("grading_status")}="COMPLETE",{total},"")'
+        cell("percentage").value = f'=IF({ref("grading_status")}="COMPLETE",MIN(100,100*{ref("final_score")}/{ref("max_score")}),"")'
+        cell("grade_10").value = f'=IF({ref("grading_status")}="COMPLETE",MIN(10,10*{ref("final_score")}/{ref("max_score")}),"")'
+        for name in ("manual_pending_count", "manual_pending_points", "manual_score", "final_score", "percentage", "grade_10", "grading_status"):
+            cell(name).fill = FORMULA_FILL
+            if name not in ("manual_pending_count", "grading_status"):
+                cell(name).number_format = "0.00"
+    status_colors(ws_grades, gh["grading_status"])
+    finish_table(ws_grades)
+    # Keep summary third, regardless of optional code audit sheet.
+    build_summary_sheet(wb, headers, ws_grades.max_row, max(ws_manual.max_row - 1, 0))
     if not code_tests_df.empty:
         ws_code = wb.create_sheet("code_tests")
         write_dataframe_sheet(ws_code, code_tests_df)
-        ws_code.freeze_panes = "A2"
-
-        code_headers = [cell.value for cell in ws_code[1]]
-
-        if "status" in code_headers:
-            status_col = code_headers.index("status") + 1
-            for row_idx in range(2, ws_code.max_row + 1):
-                status_cell = ws_code.cell(
-                    row=row_idx,
-                    column=status_col,
-                )
-                if status_cell.value == "PASS":
-                    status_cell.fill = PASS_FILL
-                elif status_cell.value in {
-                    "FAIL", "ERROR", "TIMEOUT",
-                    "NOT_RUN", "NO_TESTS",
-                }:
-                    status_cell.fill = FAIL_FILL
-
-        for row in ws_code.iter_rows():
-            for cell in row:
-                cell.protection = Protection(locked=True)
-
-        protect_sheet(ws_code)
-        autosize_columns(ws_code, max_width=50)
-
-        if "test_code" in code_headers:
-            col = code_headers.index("test_code") + 1
-            ws_code.column_dimensions[get_column_letter(col)].width = 55
-
-        if "diagnostic" in code_headers:
-            col = code_headers.index("diagnostic") + 1
-            ws_code.column_dimensions[get_column_letter(col)].width = 70
-
-    # -------------------------------------------------------------------------
-    # summary sheet
-    # -------------------------------------------------------------------------
-    build_summary_sheet(
-        wb,
-        grades_headers=headers,
-        n_rows_grades=ws_grades.max_row,
-        manual_rows_count=max(ws_manual.max_row - 1, 0),
-    )
-
+        ch = {c.value: c.column for c in ws_code[1]}
+        for r in range(2, ws_code.max_row + 1):
+            c = ws_code.cell(r, ch["status"])
+            c.fill = PASS_FILL if c.value == "PASS" else FAIL_FILL
+        finish_table(ws_code)
+        for name, width in (("test_code", 55), ("diagnostic", 70)):
+            if name in ch:
+                ws_code.column_dimensions[get_column_letter(ch[name])].width = width
+                for r in range(2, ws_code.max_row + 1):
+                    ws_code.cell(r, ch[name]).alignment = Alignment(wrap_text=True, vertical="top")
+                    ws_code.row_dimensions[r].height = 45
+    output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(output_path)
     return output_path
@@ -1531,6 +1269,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output workbook (default: grading_workbook.xlsx in current directory, or activity directory in single-argument mode).",
     )
 
+    parser.add_argument("--overwrite", action="store_true",
+                        help="Replace an existing workbook (manual corrections will be lost).")
     return parser
 
 
@@ -1562,6 +1302,10 @@ def main() -> int:
             f"ERROR: answer key does not exist: {answer_key_path}",
             file=sys.stderr,
         )
+        return 1
+
+    if output_path.exists() and not args.overwrite:
+        print(f"ERROR: {output_path} already exists. Choose another --output or use --overwrite (loses manual grading).", file=sys.stderr)
         return 1
 
     try:
@@ -1602,7 +1346,7 @@ def main() -> int:
     print(f"Configuration    : {config_path}")
     print(f"Workbook         : {output_path}")
 
-    return 0
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

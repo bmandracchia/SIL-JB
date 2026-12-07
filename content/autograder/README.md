@@ -572,6 +572,30 @@ Para listas, diccionarios o preguntas con varios apartados:
 
 La puntuación se calcula a partir de los componentes de nivel superior correctos.
 
+## 6.3. Escala de calificación y nota mínima para aprobar
+
+En `grading_config.py` puedes establecer una escala de calificación independiente de los puntos de los ejercicios. Los valores por defecto conservan el comportamiento anterior:
+
+```python
+GRADE_MIN = 0
+GRADE_MAX = 10
+PASS_MARK = 5
+```
+
+Por ejemplo, para calificar sobre 20 y exigir un 12:
+
+```python
+GRADE_MIN = 0
+GRADE_MAX = 20
+PASS_MARK = 12
+```
+
+También se admiten escalas con mínimo distinto de cero (por ejemplo, de 1 a 7). La nota se calcula como `GRADE_MIN + (GRADE_MAX - GRADE_MIN) * final_score / max_score`. El umbral es inclusivo: una nota igual a `PASS_MARK` aprueba. Si se omite `PASS_MARK` o se establece en `None`, se utiliza el punto medio de la escala. Los archivos antiguos sin estos parámetros conservan 0–10 y 5 como mínimo para aprobar.
+
+La escala no altera los puntos por pregunta, los puntos máximos ni el porcentaje de puntos obtenidos. La comparación para aprobar utiliza la nota calculada, no su representación redondeada en pantalla. El evaluador valida que el máximo sea mayor que el mínimo y que el umbral se encuentre dentro de la escala.
+
+El Excel almacena estos parámetros en `summary` y los utiliza en `grade`, `pass_status`, las estadísticas y el histograma. Los PDF emplean la misma escala y comprueban que coincida con la configuración del Excel. Define estos parámetros antes de evaluar; no sobrescribas un libro con correcciones manuales ya realizadas sin guardarlas.
+
 ---
 
 # 7. Corrección de preguntas de código
@@ -698,7 +722,24 @@ Utiliza exclusivamente configuraciones Python de confianza, creadas por el profe
 
 Una fila por estudiante, con metadatos, puntuación por pregunta, resultados automáticos, nota final, porcentaje y avisos.
 
-Las preguntas manuales están enlazadas mediante fórmulas con `manual_grading`.
+Las preguntas manuales están enlazadas mediante fórmulas con `manual_grading`. Una puntuación manual sin introducir permanece vacía (no se interpreta como cero). `final_score` (puntos), `percentage` (porcentaje de puntos) y `grade` (nota en la escala configurada) se muestran únicamente cuando todas las notas manuales son válidas.
+
+`pass_status` muestra `PASS` o `FAIL` únicamente para notas definitivas, utilizando `PASS_MARK`. En la escala 0–10 se conserva además `grade_10` como alias compatible con versiones anteriores.
+
+La columna `status` conserva el estado de la corrección automática (`GRADED` o `ERROR`), mientras que `grading_status` refleja el estado dinámico de la evaluación completa:
+
+| Estado | Significado |
+|---|---|
+| `COMPLETE` | Todas las puntuaciones están disponibles. |
+| `PENDING` | Faltan puntuaciones manuales. |
+| `INVALID` | Alguna puntuación manual introducida no es válida. |
+| `ERROR` | La entrega no ha podido evaluarse (p. ej., NIA duplicado). |
+
+`manual_pending_count` y `manual_pending_points` se actualizan automáticamente con el número de preguntas manuales aún sin nota válida y su puntuación máxima acumulada. `manual_score` muestra la suma de las puntuaciones manuales válidas introducidas hasta el momento.
+
+El identificador `student_id` es obligatorio. Si varias entregas válidas tienen el mismo identificador (ignorando espacios exteriores y mayúsculas/minúsculas), todas se marcan como `ERROR` y se excluyen de la corrección hasta que el profesor seleccione el archivo que debe evaluarse. No se elige automáticamente la entrega más reciente. El comando devuelve código de salida 1 si existen errores de entregas, aunque se genere el Excel de las restantes.
+
+**Importante:** por defecto no se sobrescribe un Excel existente, para evitar perder notas y comentarios manuales. Usa `--output` con otro nombre, o `--overwrite` si deseas reemplazarlo deliberadamente (se perderá la corrección manual anterior).
 
 ## `manual_grading`
 
@@ -714,6 +755,10 @@ Solo es necesario rellenar:
 ```text
 0 <= manual_score <= max_points
 ```
+
+La validación de Excel utiliza un aviso de bloqueo para entradas fuera de rango. Si se pega una nota inválida eludiendo la validación, `manual_status` pasa a `INVALID` y la nota definitiva queda vacía. Una nota de cero es válida y distinta de una respuesta sin corregir. Introduce valores numéricos literales, no fórmulas.
+
+Las celdas amarillas de `manual_score` y `comment` son editables. Las demás están protegidas sin contraseña; se permite seleccionar celdas y filtrar filas, pero no ordenar ni insertar/eliminar filas, para conservar los enlaces entre hojas.
 
 ## `code_tests`
 
@@ -743,7 +788,7 @@ Incluye:
 - porcentaje de aprobados;
 - distribución de notas.
 
-También contiene un gráfico de barras de la distribución de notas normalizadas en escala 0–10.
+También contiene un gráfico de barras de la distribución de notas normalizadas en la escala configurada (por defecto 0–10). Las medias finales, desviaciones estándar poblacionales, mediana, extremos, aprobados/suspensos y el histograma solo incluyen notas definitivas (`COMPLETE`). Las notas cero sí cuentan; las pendientes, inválidas y las entregas con error no. Si todavía no hay notas definitivas, las estadísticas descriptivas y la tasa de aprobado permanecen vacías. El histograma utiliza diez intervalos de igual anchura entre `GRADE_MIN` y `GRADE_MAX`, sin solapamientos y con el máximo incluido en el último intervalo. Por defecto: [0,1), [1,2), …, [9,10]. El recuento de aprobados utiliza `PASS_MARK`. Se muestran también los recuentos de entregas pendientes e inválidas y las respuestas manuales restantes. La media automática es independiente y utiliza todas las entregas válidas.
 
 ---
 
@@ -835,7 +880,7 @@ export_answers(
 
 Se recomienda utilizar una versión reciente de Excel o LibreOffice para abrir `grading_workbook.xlsx`.
 
-Las hojas contienen fórmulas enlazadas y fórmulas estadísticas que se recalculan al abrir el libro. Para obtener todas las estadísticas dinámicas de `summary`, se recomienda especialmente una versión moderna de Excel con soporte para funciones como `FILTER`.
+Las hojas contienen fórmulas enlazadas y estadísticas que se recalculan al abrir y editar el libro. Se utilizan funciones clásicas de Excel (`COUNTIFS`, `STDEVP`, `MEDIAN`, etc.), sin depender de `FILTER` ni de matrices dinámicas. No es necesario instalar bibliotecas adicionales para estas mejoras.
 
 ---
 
@@ -888,7 +933,7 @@ El script localiza el Excel, `answer_key.csv` y `grading_config.py` de la activi
 python generate_feedback.py results/tema_1_grades.xlsx --answer-key answer_keys/answer_key_tema_1.csv --config configs/tema_1.py --output results/feedback_tema_1
 ```
 
-Cada informe contiene la nota sobre 10, los puntos obtenidos y máximos, el porcentaje, la puntuación por pregunta, las preguntas automáticas que conviene repasar, los comentarios manuales y los resultados de cada test de código. Por defecto muestra los números de test, no su código, nombres ni diagnósticos internos. `--show-test-names` permite mostrar nombres aptos para divulgar; `--show-manual-answers` incluye las respuestas abiertas originales. No se divulgan las soluciones.
+Cada informe contiene la nota en la escala configurada, el umbral de aprobado y el resultado (aprobado/suspenso), los puntos obtenidos y máximos, el porcentaje, la puntuación por pregunta, las preguntas automáticas que conviene repasar, los comentarios manuales y los resultados de cada test de código. Por defecto muestra los números de test, no su código, nombres ni diagnósticos internos. `--show-test-names` permite mostrar nombres aptos para divulgar; `--show-manual-answers` incluye las respuestas abiertas originales. No se divulgan las soluciones.
 
 El script lee las puntuaciones automáticas y las notas manuales guardadas, verifica sus límites y calcula la nota final sin depender de las fórmulas almacenadas en caché ni volver a ejecutar código. Una nota manual vacía no equivale a cero. Las entregas con notas pendientes, errores, identificadores duplicados o incoherencias se omiten y se notifican en la terminal (código de salida 1 si hay omisiones). El directorio de salida debe estar vacío; para regenerar informes utiliza otro directorio.
 

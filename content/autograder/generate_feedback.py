@@ -172,7 +172,12 @@ def read_results(workbook, key_path, config_path):
                         raise ValueError(f'{qid}: máximo manual incompatible')
                     if record['manual_score'] is None or record['manual_score'] == '':
                         raise ValueError(f'{qid}: corrección manual pendiente')
-                    d['score'] = checked_score(record['manual_score'], points, qid)
+                    raw_score = record['manual_score']
+                    if isinstance(raw_score, bool) or not isinstance(raw_score, (int, float)):
+                        raise ValueError(f'{qid}: la nota manual debe ser un número, no texto ni fórmula')
+                    if not math.isfinite(raw_score) or not 0 <= raw_score <= points:
+                        raise ValueError(f'{qid}: nota manual fuera de rango')
+                    d['score'] = float(raw_score)
                     d['comment'] = as_text(record['comment'])
                     d['answer'] = answer_text(record['answer'])
                 else:
