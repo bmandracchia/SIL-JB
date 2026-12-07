@@ -1,0 +1,26 @@
+﻿assignment_id,assignment_version,student_id,student_name,group,question_id,question_type,answered,answer,exported_at_utc
+tema_1,2.0,xxx,aaa aaaa aa,1,q1,numeric,True,"[-1.0, 4.0, 4.0, 0.0, 7.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q2,numeric,True,"[1.0, 2.0, 3.0, 4.0, 5.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q3,numeric,True,"[1.0, 2.0, 3.0, 4.0, 5.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q4,numeric,True,"[1.0, 1.0, 1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q5,numeric,True,"[1.0, 1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q6,numeric,True,"[1.0, 1.0, 1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q7,numeric,True,"[1.0, 1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q8,single_choice,True,"[""E"", ""P"", ""E""]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q9,multiple_choice,True,"[[""A""], [""B""], [""C""], [""A""], [""D""]]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q10,mixed,True,"[1.0, 2.0, 3.0, ""NO""]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q11,manual_text,True,"""aaa""",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q12,manual_text,True,"""bbb""",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q13,numeric,True,"[1.0, 1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q14,numeric,True,"[1.0, 1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q15,single_choice,True,"[""A"", ""A"", ""A"", ""B"", ""A""]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q16,single_choice,True,"[""P"", ""I"", ""I"", ""I"", ""N""]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q17,numeric,True,"[1.0, 1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q18,numeric,True,"[1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q19,numeric,True,"[1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q20,numeric,True,"[1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q21,numeric,True,"[1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q22,multiple_choice,True,"[[""B""], [""B""], [""E""], [""C""]]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q23,multiple_choice,True,"[[""C""], [""B""], [""C""], [""B""]]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q24,numeric,True,"[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]",2026-12-07T17:58:02.363645+00:00
+tema_1,2.0,xxx,aaa aaaa aa,1,q25,parameters,True,"{""amplitude"": 2.3}",2026-12-07T17:58:02.363645+00:00
