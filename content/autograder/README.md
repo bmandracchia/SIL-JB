@@ -17,6 +17,7 @@ CSV de respuestas
         │  entrega
         ▼
 evaluate_submissions.py + answer_key.csv
+        + grading_config.py
         │
         ▼
 grading_workbook.xlsx
@@ -26,45 +27,29 @@ grading_workbook.xlsx
 
 # Índice
 
-- [Entorno de actividades y evaluación en Jupyter](#entorno-de-actividades-y-evaluación-en-jupyter)
-- [Índice](#índice)
-- [1. Archivos del entorno](#1-archivos-del-entorno)
-- [2. Instalación](#2-instalación)
-  - [Opción recomendada: Conda / Miniconda](#opción-recomendada-conda--miniconda)
-  - [Registrar el kernel en Jupyter](#registrar-el-kernel-en-jupyter)
-- [3. Uso de `widgets.py`](#3-uso-de-widgetspy)
-  - [3.1. Metadatos de la entrega](#31-metadatos-de-la-entrega)
-  - [3.2. Preguntas numéricas](#32-preguntas-numéricas)
-  - [3.3. Selección simple](#33-selección-simple)
-  - [3.4. Selección múltiple](#34-selección-múltiple)
-  - [3.5. Respuesta abierta](#35-respuesta-abierta)
-  - [3.6. Respuesta de código](#36-respuesta-de-código)
-  - [3.7. Actividades gráficas o widgets personalizados](#37-actividades-gráficas-o-widgets-personalizados)
-  - [3.8. Ejemplo completo: ajustar la amplitud de un seno](#38-ejemplo-completo-ajustar-la-amplitud-de-un-seno)
-- [4. Comprobar y exportar las respuestas](#4-comprobar-y-exportar-las-respuestas)
-- [5. Crear la plantilla privada de respuestas](#5-crear-la-plantilla-privada-de-respuestas)
-- [6. Configuración de `evaluate_submissions.py`](#6-configuración-de-evaluate_submissionspy)
-  - [6.1. Tolerancia numérica](#61-tolerancia-numérica)
-  - [6.2. Crédito parcial](#62-crédito-parcial)
-- [7. Corrección de preguntas de código](#7-corrección-de-preguntas-de-código)
-  - [7.1. Todos los tests obligatorios](#71-todos-los-tests-obligatorios)
-  - [7.2. Nota proporcional](#72-nota-proporcional)
-  - [7.3. Timeout](#73-timeout)
-    - [Advertencia sobre seguridad](#advertencia-sobre-seguridad)
-- [8. Ejecutar la evaluación](#8-ejecutar-la-evaluación)
-- [9. Libro Excel generado](#9-libro-excel-generado)
-  - [`grades`](#grades)
-  - [`manual_grading`](#manual_grading)
-  - [`code_tests`](#code_tests)
-  - [`summary`](#summary)
-- [10. Flujo completo recomendado](#10-flujo-completo-recomendado)
-  - [Preparación por el profesor](#preparación-por-el-profesor)
-  - [Trabajo del estudiante](#trabajo-del-estudiante)
-  - [Corrección](#corrección)
-- [11. Google Colab](#11-google-colab)
-- [12. Dependencias principales](#12-dependencias-principales)
-- [13. Compatibilidad](#13-compatibilidad)
-- [14. Resumen de la arquitectura](#14-resumen-de-la-arquitectura)
+1. [Archivos del entorno](#1-archivos-del-entorno)
+2. [Instalación](#2-instalación)
+3. [Uso de `widgets.py`](#3-uso-de-widgetspy)
+   - [Metadatos](#31-metadatos-de-la-entrega)
+   - [Preguntas numéricas](#32-preguntas-numéricas)
+   - [Selección simple](#33-selección-simple)
+   - [Selección múltiple](#34-selección-múltiple)
+   - [Respuesta abierta](#35-respuesta-abierta)
+   - [Respuesta de código](#36-respuesta-de-código)
+   - [Actividades gráficas y `set_answer`](#37-actividades-gráficas-o-widgets-personalizados)
+   - [Ejemplo completo: ajustar la amplitud de un seno](#38-ejemplo-completo-ajustar-la-amplitud-de-un-seno)
+4. [Comprobar y exportar respuestas](#4-comprobar-y-exportar-las-respuestas)
+5. [Crear la plantilla privada de respuestas](#5-crear-la-plantilla-privada-de-respuestas)
+6. [Configuración privada de la corrección](#6-configuración-privada-de-la-corrección)
+7. [Corrección de preguntas de código](#7-corrección-de-preguntas-de-código)
+8. [Ejecutar la evaluación](#8-ejecutar-la-evaluación)
+9. [Libro Excel generado](#9-libro-excel-generado)
+10. [Flujo completo recomendado](#10-flujo-completo-recomendado)
+11. [Google Colab](#11-google-colab)
+12. [Dependencias principales](#12-dependencias-principales)
+13. [Compatibilidad](#13-compatibilidad)
+14. [Resumen de la arquitectura](#14-resumen-de-la-arquitectura)
+15. [Informes individuales de feedback](#15-informes-individuales-de-feedback)
 
 ---
 
@@ -74,31 +59,28 @@ Una organización sencilla del proyecto es:
 
 ```text
 proyecto/
-│
 ├── widgets.py
-├── evaluate_submissions.py
+├── evaluate_submissions.py       # Evaluador genérico
+├── generate_feedback.py          # Informes individuales PDF
 ├── autograder-env.yml
 ├── README.md
-│
-├── notebooks/
-│   ├── tema_1.ipynb
-│   ├── tema_2.ipynb
-│   └── ...
-│
-├── answer_keys/                 # PRIVADO
-│   ├── answer_key_tema_1.csv
-│   └── ...
-│
-├── submissions/                 # PRIVADO
-│   ├── tema_1_123456_respuestas.csv
-│   ├── tema_1_123457_respuestas.csv
-│   └── ...
-│
-└── results/                     # PRIVADO
-    └── grading_workbook.xlsx
+└── activities/
+    ├── tema_1/
+    │   ├── tema_1.ipynb
+    │   └── private/              # No distribuir al alumnado
+    │       ├── answer_key.csv
+    │       ├── grading_config.py
+    │       ├── submissions/
+    │       └── grading_workbook.xlsx
+    └── tema_2/
+        ├── tema_2.ipynb
+        └── private/
+            ├── answer_key.csv
+            ├── grading_config.py
+            └── submissions/
 ```
 
-`widgets.py` puede distribuirse al alumnado. `evaluate_submissions.py`, los `answer_key` y los resultados de evaluación deben mantenerse privados.
+`widgets.py` puede distribuirse al alumnado. El contenido de `private/` debe mantenerse fuera del material público. Cada actividad tiene su propia configuración de corrección y su propia plantilla de respuestas. El evaluador es común a todas las actividades.
 
 ---
 
@@ -468,9 +450,9 @@ set_answer(
 
 por ejemplo para reconstruir visualmente una señal
 
-$$
+\[
 x(t)=A\sin(\omega t+\phi).
-$$
+\]
 
 ---
 
@@ -529,9 +511,11 @@ Este archivo se mantiene privado y se utiliza como plantilla de corrección.
 
 ---
 
-# 6. Configuración de `evaluate_submissions.py`
+# 6. Configuración privada de la corrección
 
-La configuración se realiza en `QUESTION_CONFIG`, al principio de `evaluate_submissions.py`.
+La configuración se realiza en `QUESTION_CONFIG`, dentro del archivo independiente `grading_config.py`. Copia la plantilla al directorio privado de cada actividad, junto a `answer_key.csv`. No necesitas modificar `evaluate_submissions.py` ni importar funciones de este desde la configuración. Los valores globales `DEFAULT_POINTS`, `DEFAULT_RTOL`, `DEFAULT_ATOL`, `DEFAULT_CODE_TEST_SCORING` y `DEFAULT_MANUAL_TYPES` también se pueden ajustar en ese archivo.
+
+El evaluador comprueba antes de corregir que los identificadores configurados existan en `answer_key.csv` y que las preguntas de código de corrección automática tengan tests válidos. Si falta un fichero de configuración, se detiene en lugar de aplicar una configuración distinta por error.
 
 Si una pregunta no aparece en `QUESTION_CONFIG`:
 
@@ -592,7 +576,7 @@ La puntuación se calcula a partir de los componentes de nivel superior correcto
 
 # 7. Corrección de preguntas de código
 
-Los tests se escriben de forma privada dentro de `QUESTION_CONFIG`.
+Los tests se escriben de forma privada dentro de `QUESTION_CONFIG` en `grading_config.py`. Si una pregunta de código no tiene tests, debes definirlos o configurar `mode="manual"`.
 
 ```python
 "q12": {
@@ -682,43 +666,29 @@ La ejecución en un subproceso y el timeout evitan que errores ordinarios o bucl
 
 # 8. Ejecutar la evaluación
 
-Ejemplo:
-
-```text
-answer_keys/answer_key_tema_1.csv
-submissions/
-    tema_1_123456_respuestas.csv
-    tema_1_123457_respuestas.csv
-```
-
-Ejecutar:
+Con la estructura propuesta, basta con indicar la carpeta privada de la actividad:
 
 ```bash
-python evaluate_submissions.py \
-    submissions \
-    answer_keys/answer_key_tema_1.csv
+python evaluate_submissions.py activities/tema_1/private
 ```
 
-En Windows PowerShell:
+El evaluador buscará en ella `answer_key.csv`, `grading_config.py` y el directorio `submissions/`. Generará `grading_workbook.xlsx` en esa misma carpeta.
 
-```powershell
+También se admite indicar por separado las rutas de las entregas y de la plantilla:
+
+```bash
 python evaluate_submissions.py submissions answer_keys/answer_key_tema_1.csv
 ```
 
-Por defecto se genera:
-
-```text
-grading_workbook.xlsx
-```
-
-Para elegir otra ruta:
+En este caso buscará `grading_config.py` junto a la plantilla y guardará por defecto el Excel en el directorio de trabajo. Para seleccionar explícitamente otra configuración o ruta de salida:
 
 ```bash
-python evaluate_submissions.py \
-    submissions \
-    answer_keys/answer_key_tema_1.csv \
-    --output results/tema_1_grades.xlsx
+python evaluate_submissions.py submissions answer_keys/answer_key_tema_1.csv --config configs/tema_1.py --output results/tema_1_grades.xlsx
 ```
+
+Los comandos en una sola línea también funcionan en PowerShell. La opción `--pattern "tema_1_*_respuestas.csv"` permite seleccionar únicamente los CSV que coincidan con ese patrón.
+
+Utiliza exclusivamente configuraciones Python de confianza, creadas por el profesorado: el evaluador ejecuta el archivo de configuración para cargarlo. No debe cargarse una configuración entregada por un estudiante.
 
 ---
 
@@ -786,7 +756,7 @@ También contiene un gráfico de barras de la distribución de notas normalizada
 3. Añadir las preguntas y actividades.
 4. Completar el notebook con las respuestas correctas.
 5. Exportar `answer_key.csv`.
-6. Configurar puntuaciones, tolerancias, preguntas manuales y tests privados.
+6. Configurar puntuaciones, tolerancias, preguntas manuales y tests privados en `grading_config.py`.
 
 ## Trabajo del estudiante
 
@@ -801,7 +771,7 @@ También contiene un gráfico de barras de la distribución de notas normalizada
 ## Corrección
 
 1. Colocar todos los CSV en `submissions/`.
-2. Ejecutar `evaluate_submissions.py`.
+2. Ejecutar `python evaluate_submissions.py activities/tema_1/private`.
 3. Abrir `grading_workbook.xlsx`.
 4. Revisar `code_tests` si existe.
 5. Introducir las puntuaciones manuales.
@@ -886,7 +856,7 @@ Las hojas contienen fórmulas enlazadas y fórmulas estadísticas que se recalcu
 ┌─────────────────────────────────────────────┐
 │ answer_key.csv                             │
 │ evaluate_submissions.py                    │
-│ QUESTION_CONFIG + tests privados           │
+│ grading_config.py + tests privados         │
 └──────────────────────┬──────────────────────┘
                        │
                        ▼
@@ -900,3 +870,26 @@ Las hojas contienen fórmulas enlazadas y fórmulas estadísticas que se recalcu
 ```
 
 La separación entre el notebook y la lógica de corrección permite utilizar una única versión pública de cada actividad y mantener privadas tanto las soluciones como los criterios de evaluación.
+
+
+---
+
+# 15. Informes individuales de feedback
+
+Después de completar la corrección manual, guardar y cerrar `grading_workbook.xlsx`, se puede generar un PDF por estudiante con el script privado `generate_feedback.py`. Instala la dependencia adicional con `conda env update -f autograder-env.yml --prune`.
+
+```bash
+python generate_feedback.py activities/tema_1/private
+```
+
+El script localiza el Excel, `answer_key.csv` y `grading_config.py` de la actividad y crea `feedback/feedback_<student_id>.pdf`. Utiliza exactamente la misma plantilla y configuración que se emplearon para evaluar. También admite rutas explícitas:
+
+```bash
+python generate_feedback.py results/tema_1_grades.xlsx --answer-key answer_keys/answer_key_tema_1.csv --config configs/tema_1.py --output results/feedback_tema_1
+```
+
+Cada informe contiene la nota sobre 10, los puntos obtenidos y máximos, el porcentaje, la puntuación por pregunta, las preguntas automáticas que conviene repasar, los comentarios manuales y los resultados de cada test de código. Por defecto muestra los números de test, no su código, nombres ni diagnósticos internos. `--show-test-names` permite mostrar nombres aptos para divulgar; `--show-manual-answers` incluye las respuestas abiertas originales. No se divulgan las soluciones.
+
+El script lee las puntuaciones automáticas y las notas manuales guardadas, verifica sus límites y calcula la nota final sin depender de las fórmulas almacenadas en caché ni volver a ejecutar código. Una nota manual vacía no equivale a cero. Las entregas con notas pendientes, errores, identificadores duplicados o incoherencias se omiten y se notifican en la terminal (código de salida 1 si hay omisiones). El directorio de salida debe estar vacío; para regenerar informes utiliza otro directorio.
+
+Los PDF son individuales y contienen datos personales: mantenlos privados y entrega a cada estudiante únicamente su fichero, por ejemplo a través del Campus Virtual. El script no realiza envíos ni importa notas en Moodle.

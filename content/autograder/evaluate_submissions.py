@@ -31,7 +31,7 @@ WORKFLOW
        submissions/
 
 3. Run:
-       python evaluate_submissions.py submissions answer_key.csv
+       python evaluate_submissions.py submissions answer_key.csv --config grading_config.py
 
    This creates:
        grading_workbook.xlsx
@@ -49,6 +49,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -65,64 +67,33 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 
 # =============================================================================
-# INSTRUCTOR CONFIGURATION
+# PRIVATE CONFIGURATION LOADER
 # =============================================================================
 
-DEFAULT_POINTS = 1.0
-DEFAULT_RTOL = 1e-5
-DEFAULT_ATOL = 1e-8
 
-# Configure only questions that differ from the defaults.
-#
-# Example:
-#
-# QUESTION_CONFIG = {
-#     "q1": {
-#         "points": 2,
-#         "rtol": 1e-4,
-#     },
-#
-#     "q3": {
-#         "points": 3,
-#         "partial_credit": True,
-#     },
-#
-#     "q5": {
-#         "points": 2,
-#         "mode": "manual",
-#     },
-#
-#     "q12": {
-#         "points": 2,
-#         "mode": "code",
-#         "timeout": 3,
-#         "test_scoring": "all",  # "all" or "proportional"
-#         "tests": [
-#             "assert np.isclose(H(0), 1.0)",
-#             {
-#                 "name": "Value at t=1",
-#                 "code": "assert np.isclose(H(1), 0.5)",
-#             },
-#         ],
-#     },
-# }
-#
-# Available modes:
-#   "auto"   -> compare with answer_key.csv
-#   "manual" -> add the answer to the manual_grading sheet
-#   "code"   -> execute submitted code and the tests listed here
-#
-# Code scoring:
-#   "all"          -> full credit only if all tests pass
-#   "proportional" -> score proportional to tests passed
-#
-QUESTION_CONFIG: dict[str, dict[str, Any]] = {}
-
-DEFAULT_CODE_TEST_SCORING = "all"
-
-DEFAULT_MANUAL_TYPES = {
-    "manual_text",
-}
+def load_grading_config(path: Path) -> dict[str, Any]:
+    """Load a trusted instructor-owned Python configuration, never a submission."""
+    if not path.is_file():
+        raise FileNotFoundError(f"Grading configuration not found: {path}")
+    config = runpy.run_path(str(path))
+    questions = config.get("QUESTION_CONFIG")
+    if not isinstance(questions, dict):
+        raise ValueError("grading_config.py must define QUESTION_CONFIG as a dictionary")
+    for qid, settings in questions.items():
+        if not isinstance(qid, str) or not isinstance(settings, dict):
+            raise ValueError("QUESTION_CONFIG must map question IDs to dictionaries")
+        unknown = set(settings) - {"points", "rtol", "atol", "partial_credit",
+                                   "mode", "test_scoring", "timeout", "tests"}
+        if unknown:
+            raise ValueError(f"{qid}: unknown settings: {sorted(unknown)}")
+    return {
+        "DEFAULT_POINTS": config.get("DEFAULT_POINTS", 1.0),
+        "DEFAULT_RTOL": config.get("DEFAULT_RTOL", 1e-5),
+        "DEFAULT_ATOL": config.get("DEFAULT_ATOL", 1e-8),
+        "DEFAULT_CODE_TEST_SCORING": config.get("DEFAULT_CODE_TEST_SCORING", "all"),
+        "DEFAULT_MANUAL_TYPES": config.get("DEFAULT_MANUAL_TYPES", {"manual_text"}),
+        "QUESTION_CONFIG": questions,
+    }
 
 
 # =============================================================================
@@ -349,24 +320,46 @@ def partial_fraction(
     )
 
 
-def question_settings(question_id: str, question_type: str) -> dict[str, Any]:
-    config = dict(QUESTION_CONFIG.get(question_id, {}))
-    config.setdefault("points", DEFAULT_POINTS)
-    config.setdefault("rtol", DEFAULT_RTOL)
-    config.setdefault("atol", DEFAULT_ATOL)
+def question_settings(question_id: str, question_type: str,
+                      grading_config: dict[str, Any]) -> dict[str, Any]:
+    config = dict(grading_config["QUESTION_CONFIG"].get(question_id, {}))
+    config.setdefault("points", grading_config["DEFAULT_POINTS"])
+    config.setdefault("rtol", grading_config["DEFAULT_RTOL"])
+    config.setdefault("atol", grading_config["DEFAULT_ATOL"])
     config.setdefault("partial_credit", False)
 
     if "mode" not in config:
-        if question_type in DEFAULT_MANUAL_TYPES:
+        if question_type in grading_config["DEFAULT_MANUAL_TYPES"]:
             config["mode"] = "manual"
         elif question_type == "code":
             config["mode"] = "code"
         else:
             config["mode"] = "auto"
 
+    config["mode"] = str(config["mode"]).strip().lower()
+    if config["mode"] not in {"auto", "manual", "code"}:
+        raise ValueError(f"{question_id}: invalid mode {config['mode']!r}")
+    for field in ("points", "rtol", "atol"):
+        value = float(config[field])
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f"{question_id}: {field} must be finite and nonnegative")
+        config[field] = value
+    if not isinstance(config["partial_credit"], bool):
+        raise ValueError(f"{question_id}: partial_credit must be True or False")
     if config["mode"] == "code":
-        config.setdefault("test_scoring", DEFAULT_CODE_TEST_SCORING)
-
+        config.setdefault("test_scoring", grading_config["DEFAULT_CODE_TEST_SCORING"])
+        config["test_scoring"] = str(config["test_scoring"]).strip().lower()
+        if config["test_scoring"] not in {"all", "proportional"}:
+            raise ValueError(f"{question_id}: test_scoring must be 'all' or 'proportional'")
+        timeout = float(config.get("timeout", 3))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError(f"{question_id}: timeout must be finite and positive")
+        config["timeout"] = timeout
+        tests = normalize_code_tests(config)
+        if not tests or any(not t["code"].strip() for t in tests):
+            raise ValueError(f"{question_id}: configure nonempty code tests or use mode='manual'")
+        for test in tests:
+            compile(test["code"], f"{question_id}: {test['name']}", "exec")
     return config
 
 
@@ -473,7 +466,7 @@ def grade_code(
     tests = normalize_code_tests(settings)
     timeout = float(settings.get("timeout", 3))
     scoring = str(
-        settings.get("test_scoring", DEFAULT_CODE_TEST_SCORING)
+        settings.get("test_scoring", "all")
     ).strip().lower()
 
     if scoring not in {"all", "proportional"}:
@@ -625,6 +618,7 @@ def grade_one_submission(
     expected_assignment_id: str,
     expected_assignment_version: str,
     key_metadata_columns: list[str],
+    settings_by_question: dict[str, dict[str, Any]],
 ) -> tuple[
     dict[str, Any],
     list[dict[str, Any]],
@@ -676,7 +670,7 @@ def grade_one_submission(
         expected_type = expected_info["question_type"]
         expected_answer = expected_info["answer"]
 
-        settings = question_settings(question_id, expected_type)
+        settings = settings_by_question[question_id]
         points = float(settings["points"])
         mode = str(settings["mode"]).lower()
 
@@ -750,12 +744,7 @@ def grade_one_submission(
                     "question_type": expected_type,
                     "question_points": points,
                     "question_score": round(float(score), 6),
-                    "test_scoring": str(
-                        settings.get(
-                            "test_scoring",
-                            DEFAULT_CODE_TEST_SCORING,
-                        )
-                    ),
+                    "test_scoring": settings["test_scoring"],
                     "passed_tests": passed_tests,
                     "total_tests": total_tests,
                     **result,
@@ -825,6 +814,7 @@ def grade_directory(
     answer_key_path: Path,
     *,
     pattern: str = "*.csv",
+    config_path: Path | None = None,
 ) -> tuple[
     pd.DataFrame,
     pd.DataFrame,
@@ -834,6 +824,16 @@ def grade_directory(
     key_df = load_csv(answer_key_path)
     answer_key = build_answer_key(key_df)
     question_order = list(answer_key.keys())
+    grading_config = load_grading_config(
+        Path(config_path) if config_path is not None else answer_key_path.parent / "grading_config.py"
+    )
+    unknown = set(grading_config["QUESTION_CONFIG"]) - set(answer_key)
+    if unknown:
+        raise ValueError(f"Unknown question IDs in grading_config.py: {sorted(unknown)}")
+    settings_by_question = {
+        qid: question_settings(qid, info["question_type"], grading_config)
+        for qid, info in answer_key.items()
+    }
 
     expected_assignment_id = one_metadata_value(key_df, "assignment_id")
     expected_assignment_version = one_metadata_value(
@@ -868,6 +868,7 @@ def grade_directory(
                 expected_assignment_id=expected_assignment_id,
                 expected_assignment_version=expected_assignment_version,
                 key_metadata_columns=key_meta,
+                settings_by_question=settings_by_question,
             )
             grade_rows.append(report)
             manual_rows.extend(pending)
@@ -1502,13 +1503,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "submissions",
         type=Path,
-        help="Directory containing student CSV submissions.",
+        help="Submission directory, or private activity directory when answer_key is omitted.",
     )
 
     parser.add_argument(
         "answer_key",
         type=Path,
-        help="Instructor CSV with the correct answers.",
+        nargs="?",
+        help="Instructor CSV; omit to use an activity directory with answer_key.csv and submissions/.",
+    )
+
+    parser.add_argument(
+        "--config",
+        type=Path,
+        help="Private grading_config.py (default: next to answer_key.csv).",
     )
 
     parser.add_argument(
@@ -1520,8 +1528,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("grading_workbook.xlsx"),
-        help="Output Excel workbook. Default: grading_workbook.xlsx",
+        help="Output workbook (default: grading_workbook.xlsx in current directory, or activity directory in single-argument mode).",
     )
 
     return parser
@@ -1531,9 +1538,17 @@ def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
 
-    submissions_dir = args.submissions.resolve()
-    answer_key_path = args.answer_key.resolve()
-    output_path = args.output.resolve()
+    if args.answer_key is None:
+        activity_dir = args.submissions.resolve()
+        submissions_dir = activity_dir / "submissions"
+        answer_key_path = activity_dir / "answer_key.csv"
+        default_output = activity_dir / "grading_workbook.xlsx"
+    else:
+        submissions_dir = args.submissions.resolve()
+        answer_key_path = args.answer_key.resolve()
+        default_output = Path("grading_workbook.xlsx")
+    output_path = (args.output or default_output).resolve()
+    config_path = (args.config or answer_key_path.parent / "grading_config.py").resolve()
 
     if not submissions_dir.is_dir():
         print(
@@ -1554,6 +1569,7 @@ def main() -> int:
             submissions_dir,
             answer_key_path,
             pattern=args.pattern,
+            config_path=config_path,
         )
 
         build_workbook(
@@ -1583,6 +1599,7 @@ def main() -> int:
     print(f"Errors           : {errors}")
     print(f"Manual responses : {len(manual_df)}")
     print(f"Code test rows   : {len(code_tests_df)}")
+    print(f"Configuration    : {config_path}")
     print(f"Workbook         : {output_path}")
 
     return 0

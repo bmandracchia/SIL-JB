@@ -21,3 +21,6 @@ dependencies:
 
   # Excel output used by evaluate_submissions.py
   - openpyxl>=3.1
+
+  # Individual PDF feedback
+  - reportlab>=4
